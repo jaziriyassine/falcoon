@@ -1,3 +1,4 @@
+
 name: Falcon Firebase Extractor
 
 on:
@@ -15,7 +16,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python
+      - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -27,11 +28,12 @@ jobs:
 
       - name: Extract Firebase data
         env:
-          FIREBASE_URL: ${{ vars.FIREBASE_URL }}
+          FIREBASE_URL: https://falcontvapps-default-rtdb.firebaseio.com
           FIREBASE_AUTH: ${{ secrets.FIREBASE_AUTH }}
-        run: python falcon_firebase_extractor.py
+        run: |
+          python falcon_firebase_extractor.py
 
-      - name: Upload extraction results
+      - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
         with:
