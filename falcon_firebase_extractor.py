@@ -3,254 +3,319 @@ import json
 import os
 import re
 import sys
-from pathlib import Path
+import time
 from urllib.parse import urlparse
 
 import requests
 
 # ==========================================
-# FALCON TV FIREBASE EXTRACTOR
+# FALCON TV CATALOGUE EXPORTER
 # ==========================================
 
-DEFAULT_FIREBASE_URL = (
-    "https://falcontvapps-default-rtdb.firebaseio.com"
-)
+BASE_URL = os.getenv(
+    "FALCON_API_BASE",
+    "https://delivery.fallakatv.eu.org/a/core/api/2"
+).strip()
 
-FIREBASE_URL = (
-    os.getenv("FIREBASE_URL", "").strip()
-    or DEFAULT_FIREBASE_URL
-).rstrip("/")
+TIMEOUT = 25
+DELAY_SECONDS = 0.25
 
-FIREBASE_AUTH = os.getenv("FIREBASE_AUTH", "").strip()
-
-TIMEOUT = 60
+OUTPUT_JSON = "channels.json"
+OUTPUT_M3U = "channels.m3u"
+OUTPUT_CATEGORIES = "categories.json"
 
 session = requests.Session()
 
 session.headers.update({
-    "User-Agent": "Mozilla/5.0",
+    "User-Agent": "Falcon-Catalogue-Exporter/1.0",
     "Accept": "application/json"
 })
 
-NAME_FIELDS = {
-    "name", "title", "channel_name", "channelname",
-    "tv_name", "channel", "label", "arabic_name"
+NAME_KEYS = {
+    "name", "title", "channelname", "channel_name",
+    "tvname", "tv_name", "label"
 }
 
-CATEGORY_FIELDS = {
-    "category", "category_name", "categoryname",
-    "group", "group_name", "groupname"
+ID_KEYS = {
+    "id", "categoryid", "category_id", "catid"
 }
 
-STREAM_FIELDS = {
-    "stream_url", "streamurl", "play_url", "playurl",
-    "stream_link", "playback_url", "live_url",
-    "m3u8", "mpd", "file", "source", "stream"
+CATEGORY_NAME_KEYS = {
+    "name", "title", "categoryname", "category_name"
 }
 
-GENERIC_URL_FIELDS = {"url", "link"}
+LOGO_KEYS = {
+    "logo", "image", "icon", "thumbnail", "poster"
+}
 
-IMAGE_EXTENSIONS = (
-    ".png", ".jpg", ".jpeg", ".webp",
-    ".gif", ".svg", ".ico"
-)
+STREAM_KEYS = {
+    "streamurl", "stream_url",
+    "playurl", "play_url",
+    "url", "link", "m3u8", "mpd", "stream"
+}
 
-MEDIA_EXTENSIONS = (
-    ".m3u8", ".mpd", ".ts", ".mp4"
-)
+DRM_KEYS = {
+    "drm", "drmtype", "drm_type",
+    "drmdata", "drm_data", "licenseurl"
+}
 
 
-def normalize(value):
+def norm(value):
     return re.sub(
-        r"[^a-z0-9_]",
+        r"[^a-z0-9]",
         "",
         str(value).lower()
     )
 
 
-def get_field(data, fields):
-    if not isinstance(data, dict):
-        return None
-
-    for key, value in data.items():
-        if normalize(key) in fields:
-            if isinstance(value, (str, int, float)):
-                value = str(value).strip()
-                if value:
-                    return value
-
-    return None
-
-
-def is_stream_url(value, field_name):
-    if not isinstance(value, str):
-        return False
-
-    value = value.strip()
-
-    if not value.startswith(("http://", "https://")):
-        return False
-
-    parsed = urlparse(value)
-
-    if not parsed.netloc:
-        return False
-
-    path = parsed.path.lower()
-
-    if path.endswith(IMAGE_EXTENSIONS):
-        return False
-
-    field = normalize(field_name)
-
-    if field in STREAM_FIELDS:
-        return True
-
-    if path.endswith(MEDIA_EXTENSIONS):
-        return True
-
-    return False
-
-
-def get_stream(data):
-    if not isinstance(data, dict):
-        return None
-
-    # Explicit stream fields
-    for key, value in data.items():
-        if normalize(key) in STREAM_FIELDS:
-            if is_stream_url(value, key):
-                return value.strip()
-
-    # Generic URL fields
-    for key, value in data.items():
-        if normalize(key) in GENERIC_URL_FIELDS:
-            if is_stream_url(value, key):
-                return value.strip()
-
-    return None
-
-
-def fetch_firebase():
-
-    url = f"{FIREBASE_URL}/.json"
-
-    params = {}
-
-    if FIREBASE_AUTH:
-        params["auth"] = FIREBASE_AUTH
-
-    print("Connecting to Firebase:")
-    print(url)
+def request_json(params):
 
     response = session.get(
-        url,
+        BASE_URL,
         params=params,
         timeout=TIMEOUT
     )
 
     if response.status_code in (401, 403):
         raise RuntimeError(
-            f"Firebase access denied: HTTP {response.status_code}. "
-            "Authorized access is required."
+            f"API access denied: HTTP {response.status_code}. "
+            "Authorization may be required."
         )
 
     response.raise_for_status()
 
-    data = response.json()
+    try:
+        return response.json()
 
-    if data is None:
+    except requests.exceptions.JSONDecodeError:
         raise RuntimeError(
-            "Firebase database is empty or unavailable."
+            "API returned a response that is not valid JSON."
         )
 
-    print("[OK] Firebase data received.")
 
-    return data
+def find_list(payload, preferred_keys):
 
+    if isinstance(payload, list):
+        return payload
 
-def extract_channels(data):
+    if isinstance(payload, dict):
 
-    channels = []
-    visited = set()
+        normalized = {
+            norm(key): value
+            for key, value in payload.items()
+        }
 
-    def walk(node, path="", inherited_category=""):
+        for key in preferred_keys:
 
-        if isinstance(node, dict):
+            value = normalized.get(norm(key))
 
-            category = (
-                get_field(node, CATEGORY_FIELDS)
-                or inherited_category
+            if isinstance(value, list):
+                return value
+
+        for value in payload.values():
+
+            result = find_list(
+                value,
+                preferred_keys
             )
 
-            name = get_field(node, NAME_FIELDS)
+            if result is not None:
+                return result
 
-            stream = get_stream(node)
-
-            if stream and stream not in visited:
-
-                visited.add(stream)
-
-                channel = {
-                    "name": name or "Unknown Channel",
-                    "category": category or "Uncategorized",
-                    "url": stream,
-                    "firebase_path": path
-                }
-
-                channels.append(channel)
-
-                print(
-                    f"[CHANNEL] {channel['name']} "
-                    f"| {channel['category']}"
-                )
-
-            for key, value in node.items():
-
-                child_path = (
-                    f"{path}/{key}" if path else str(key)
-                )
-
-                walk(
-                    value,
-                    child_path,
-                    category
-                )
-
-        elif isinstance(node, list):
-
-            for index, value in enumerate(node):
-
-                child_path = f"{path}/{index}"
-
-                walk(
-                    value,
-                    child_path,
-                    inherited_category
-                )
-
-    walk(data)
-
-    return channels
+    return None
 
 
-def save_files(data, channels):
+def get_value(record, accepted):
+
+    if not isinstance(record, dict):
+        return None
+
+    for key, value in record.items():
+
+        if norm(key) in accepted:
+
+            if isinstance(value, (str, int, float)):
+
+                value = str(value).strip()
+
+                if value:
+                    return value
+
+    return None
+
+
+def has_drm(record):
+
+    if not isinstance(record, dict):
+        return False
+
+    for key, value in record.items():
+
+        if norm(key) in DRM_KEYS:
+
+            if value not in (
+                None, "", False, 0, "0",
+                "none", "None"
+            ):
+                return True
+
+    return False
+
+
+def direct_stream(record):
+
+    if not isinstance(record, dict):
+        return None
+
+    if has_drm(record):
+        return None
+
+    for key, value in record.items():
+
+        if norm(key) in STREAM_KEYS:
+
+            if isinstance(value, str):
+
+                value = value.strip()
+                parsed = urlparse(value)
+
+                if (
+                    parsed.scheme in ("http", "https")
+                    and parsed.netloc
+                ):
+
+                    path = parsed.path.lower()
+
+                    if path.endswith((
+                        ".m3u8",
+                        ".mpd",
+                        ".ts",
+                        ".mp4"
+                    )):
+                        return value
+
+    return None
+
+
+def fetch_categories():
+
+    print("[1/3] Requesting categories...")
+
+    payload = request_json({
+        "method": "category",
+        "event": "view"
+    })
+
+    items = find_list(
+        payload,
+        ("categories", "data", "result", "items")
+    )
+
+    if items is None:
+        raise RuntimeError(
+            "Could not identify categories in API response."
+        )
+
+    categories = []
+
+    for item in items:
+
+        if not isinstance(item, dict):
+            continue
+
+        category_id = get_value(
+            item,
+            ID_KEYS
+        )
+
+        name = get_value(
+            item,
+            CATEGORY_NAME_KEYS
+        )
+
+        if category_id is None:
+            continue
+
+        categories.append({
+            "id": category_id,
+            "name": name or f"Category {category_id}"
+        })
+
+    return categories
+
+
+def fetch_channels(category):
+
+    payload = request_json({
+        "method": "channels",
+        "categoryid": category["id"]
+    })
+
+    items = find_list(
+        payload,
+        ("channels", "data", "result", "items")
+    )
+
+    if items is None:
+
+        print(
+            f"[WARN] No channel list found: "
+            f"{category['name']}"
+        )
+
+        return []
+
+    output = []
+
+    for item in items:
+
+        if not isinstance(item, dict):
+            continue
+
+        name = get_value(
+            item,
+            NAME_KEYS
+        )
+
+        logo = get_value(
+            item,
+            LOGO_KEYS
+        )
+
+        stream = direct_stream(item)
+
+        output.append({
+            "name": name or "Unnamed channel",
+            "category": category["name"],
+            "category_id": category["id"],
+            "logo": logo,
+            "stream_url": stream,
+            "stream_available": bool(stream),
+            "stream_protected_or_unrecognized": (
+                stream is None and has_drm(item)
+            )
+        })
+
+    return output
+
+
+def write_outputs(categories, channels):
 
     with open(
-        "firebase_raw.json",
+        OUTPUT_CATEGORIES,
         "w",
         encoding="utf-8"
     ) as file:
 
         json.dump(
-            data,
+            categories,
             file,
             ensure_ascii=False,
             indent=2
         )
 
     with open(
-        "channels.json",
+        OUTPUT_JSON,
         "w",
         encoding="utf-8"
     ) as file:
@@ -262,73 +327,149 @@ def save_files(data, channels):
             indent=2
         )
 
+    lines = ["#EXTM3U"]
+
+    for channel in channels:
+
+        url = channel.get("stream_url")
+
+        if not url:
+            continue
+
+        name = (
+            channel["name"]
+            .replace("\r", " ")
+            .replace("\n", " ")
+            .strip()
+        )
+
+        group = (
+            channel["category"]
+            .replace('"', "'")
+            .replace("\r", " ")
+            .replace("\n", " ")
+            .strip()
+        )
+
+        lines.append(
+            f'#EXTINF:-1 group-title="{group}",{name}'
+        )
+
+        lines.append(url)
+
     with open(
-        "channels.m3u",
+        OUTPUT_M3U,
         "w",
         encoding="utf-8"
     ) as file:
 
-        file.write("#EXTM3U\n")
-
-        for channel in channels:
-
-            name = channel["name"].replace(
-                "\n", " "
-            ).replace("\r", " ")
-
-            category = channel["category"].replace(
-                "\n", " "
-            ).replace("\r", " ")
-
-            file.write(
-                f'#EXTINF:-1 group-title="{category}",{name}\n'
-            )
-
-            file.write(channel["url"] + "\n")
-
-    print("[OK] channels.json saved")
-    print("[OK] channels.m3u saved")
-    print("[OK] firebase_raw.json saved")
+        file.write(
+            "\n".join(lines) + "\n"
+        )
 
 
 def main():
 
     try:
 
-        data = fetch_firebase()
+        if not BASE_URL.startswith((
+            "https://",
+            "http://"
+        )):
+            raise RuntimeError(
+                "FALCON_API_BASE must be an HTTP(S) URL."
+            )
 
-        print("[2] Extracting channels...")
+        categories = fetch_categories()
 
-        channels = extract_channels(data)
+        print(
+            f"[OK] Categories found: {len(categories)}"
+        )
 
-        print("[3] Saving files...")
+        channels = []
 
-        save_files(data, channels)
+        for index, category in enumerate(
+            categories,
+            start=1
+        ):
+
+            print(
+                f"[2/3] ({index}/{len(categories)}) "
+                f"Fetching: {category['name']}"
+            )
+
+            try:
+
+                channels.extend(
+                    fetch_channels(category)
+                )
+
+            except requests.HTTPError as error:
+
+                print(
+                    f"[WARN] Category request failed: {error}"
+                )
+
+            time.sleep(DELAY_SECONDS)
+
+        # Remove duplicate records
+        unique = []
+        seen = set()
+
+        for channel in channels:
+
+            key = (
+                channel["category_id"],
+                channel["name"].casefold(),
+                channel.get("stream_url") or ""
+            )
+
+            if key not in seen:
+
+                seen.add(key)
+                unique.append(channel)
+
+        write_outputs(
+            categories,
+            unique
+        )
+
+        stream_count = sum(
+            bool(channel["stream_url"])
+            for channel in unique
+        )
 
         print("\n========== SUMMARY ==========")
-        print("Total channels:", len(channels))
-        print("JSON: channels.json")
-        print("M3U: channels.m3u")
-        print("RAW: firebase_raw.json")
+
+        print("Categories:", len(categories))
+        print("Channel records:", len(unique))
+        print("Direct media URLs:", stream_count)
+
+        print("Created:", OUTPUT_CATEGORIES)
+        print("Created:", OUTPUT_JSON)
+        print("Created:", OUTPUT_M3U)
+
         print("=============================")
 
-        if not channels:
+        if not stream_count:
+
             print(
-                "WARNING: No recognizable stream URLs found. "
-                "Inspect firebase_raw.json to understand "
-                "the actual Firebase structure."
+                "No direct non-DRM media URLs were returned. "
+                "Channel metadata may still be available."
             )
+
+        return 0
 
     except requests.RequestException as error:
 
         print("[NETWORK ERROR]", error)
-        sys.exit(1)
+        return 1
 
     except Exception as error:
 
         print("[ERROR]", error)
-        sys.exit(1)
+        return 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
