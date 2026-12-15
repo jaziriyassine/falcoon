@@ -68,30 +68,39 @@ def norm(value):
     )
 
 
+
 def request_json(params):
-
-    response = session.get(
-        BASE_URL,
-        params=params,
-        timeout=TIMEOUT
-    )
-
-    if response.status_code in (401, 403):
-        raise RuntimeError(
-            f"API access denied: HTTP {response.status_code}. "
-            "Authorization may be required."
-        )
-
-    response.raise_for_status()
+    print(f"[DEBUG] Request URL: {BASE_URL}")
+    print(f"[DEBUG] Parameters: {params}")
 
     try:
-        return response.json()
-
-    except requests.exceptions.JSONDecodeError:
-        raise RuntimeError(
-            "API returned a response that is not valid JSON."
+        response = session.get(
+            BASE_URL,
+            params=params,
+            timeout=TIMEOUT
         )
 
+        print(f"[DEBUG] HTTP Status: {response.status_code}")
+        print(f"[DEBUG] Content-Type: {response.headers.get('Content-Type')}")
+        print(f"[DEBUG] Final URL: {response.url}")
+
+        response.raise_for_status()
+
+        try:
+            return response.json()
+
+        except ValueError:
+            print("\n[ERROR] Server did not return valid JSON.")
+            print("[DEBUG] Response body (first 1500 characters):")
+            print(response.text[:1500])
+            raise RuntimeError(
+                "API response is not valid JSON. "
+                "Check the response details above."
+            )
+
+    except requests.RequestException as exc:
+        print(f"[NETWORK ERROR] {exc}")
+        raise
 
 def find_list(payload, preferred_keys):
 
