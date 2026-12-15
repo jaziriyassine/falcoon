@@ -69,38 +69,35 @@ def norm(value):
 
 
 
+
 def request_json(params):
-    print(f"[DEBUG] Request URL: {BASE_URL}")
-    print(f"[DEBUG] Parameters: {params}")
+    response = session.get(
+        BASE_URL,
+        params=params,
+        timeout=TIMEOUT
+    )
+
+    print(f"[DEBUG] HTTP Status: {response.status_code}")
+    print(f"[DEBUG] Content-Type: {response.headers.get('Content-Type')}")
+
+    response.raise_for_status()
 
     try:
-        response = session.get(
-            BASE_URL,
-            params=params,
-            timeout=TIMEOUT
+        return response.json()
+
+    except ValueError:
+        with open("falcon_raw_response.txt", "w", encoding="utf-8") as f:
+            f.write(response.text)
+
+        with open("falcon_response_headers.txt", "w", encoding="utf-8") as f:
+            for key, value in response.headers.items():
+                f.write(f"{key}: {value}\n")
+
+        raise RuntimeError(
+            "Response is not readable JSON. "
+            "Raw response saved for inspection."
         )
 
-        print(f"[DEBUG] HTTP Status: {response.status_code}")
-        print(f"[DEBUG] Content-Type: {response.headers.get('Content-Type')}")
-        print(f"[DEBUG] Final URL: {response.url}")
-
-        response.raise_for_status()
-
-        try:
-            return response.json()
-
-        except ValueError:
-            print("\n[ERROR] Server did not return valid JSON.")
-            print("[DEBUG] Response body (first 1500 characters):")
-            print(response.text[:1500])
-            raise RuntimeError(
-                "API response is not valid JSON. "
-                "Check the response details above."
-            )
-
-    except requests.RequestException as exc:
-        print(f"[NETWORK ERROR] {exc}")
-        raise
 
 def find_list(payload, preferred_keys):
 
