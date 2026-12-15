@@ -1,5 +1,5 @@
 
-name: Falcon Firebase Extractor
+name: Falcon TV Catalogue Exporter
 
 on:
   workflow_dispatch:
@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 jobs:
-  extract:
+  export:
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -16,7 +16,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Python
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -26,21 +26,20 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Extract Firebase data
+      - name: Fetch public catalogue
         env:
-          FIREBASE_URL: https://falcontvapps-default-rtdb.firebaseio.com
-          FIREBASE_AUTH: ${{ secrets.FIREBASE_AUTH }}
+          FALCON_API_BASE: https://delivery.fallakatv.eu.org/a/core/api/2
         run: |
           python falcon_firebase_extractor.py
 
-      - name: Upload results
+      - name: Upload result files
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Falcon-TV-Channels
+          name: Falcon-TV-Catalogue
           path: |
+            categories.json
             channels.json
             channels.m3u
-            firebase_raw.json
           if-no-files-found: warn
           retention-days: 7
